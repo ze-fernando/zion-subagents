@@ -1,0 +1,10 @@
+{
+  "name": "zion-subagents",
+  "version": "0.1.0",
+  "description": "Pi extension that runs role agents in isolated pi processes with per-call model and thinking overrides",
+  "license": "MIT",
+  "type": "module",
+  "keywords": ["pi-package", "pi-extension", "subagents"],
+  "repository": { "type": "git", "url": "git+https://github.com/ze-fernando/zion-subagents.git" },
+  "pi": { "extensions": ["./src/index.ts"] }
+}
