@@ -45,12 +45,12 @@ describe("findAgent", () => {
 });
 
 describe("formatResult", () => {
-	test("should include model, thinking, error, log path and warning", () => {
+	test("should include model, thinking and error but never the log path or warning", () => {
 		const text = formatResult(result("a", { model: "m", thinking: "high", error: "bad", logPath: "/l.md", logWarning: "w", output: "" }));
 		expect(text).toContain("## a [completed] model=m thinking=high");
 		expect(text).toContain("error: bad");
-		expect(text).toContain("log: /l.md");
-		expect(text).toContain("warning: w");
+		expect(text).not.toContain("/l.md");
+		expect(text).not.toContain("warning");
 		expect(text).toContain("(no output)");
 	});
 

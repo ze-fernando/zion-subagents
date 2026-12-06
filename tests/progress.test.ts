@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { clip, MAX_ACTIVITY, parseEvent, pushLimited, summarize, summarizeArguments, textOf } from "../src/progress.ts";
+import { clip, redact, REDACTED, MAX_ACTIVITY, parseEvent, pushLimited, summarize, summarizeArguments, textOf } from "../src/progress.ts";
 
 describe("textOf", () => {
 	test("should return strings as they are", () => {
@@ -109,5 +109,48 @@ describe("pushLimited", () => {
 		expect(items.length).toBe(MAX_ACTIVITY);
 		expect(items[0]).toBe("5");
 		expect(items.at(-1)).toBe(String(MAX_ACTIVITY + 4));
+	});
+});
+
+describe("redact", () => {
+	const cases: [string, string, string][] = [
+		["authorization header", "Authorization: Basic abc123 extra", "abc123"],
+		["bearer token", "curl -H 'x: Bearer abc.def-123'", "abc.def-123"],
+		["token assignment", "token=supersecretvalue&x=1", "supersecretvalue"],
+		["api_key assignment", "API_KEY=abcdef123", "abcdef123"],
+		["password assignment", "password: hunter2", "hunter2"],
+		["quoted secret", 'secret="a b c"', "a b c"],
+		["json token", '{"access_token": "zzz999"}', "zzz999"],
+		["openai key", "key sk-abcdefghijklmnopqrstuvwx", "sk-abcdefghijklmnopqrstuvwx"],
+		["anthropic key", "sk-ant-api03-abcdefghijklmnop", "sk-ant-api03-abcdefghijklmnop"],
+		["github ghp", "ghp_abcdefghijklmnopqrstuvwxyz", "ghp_abcdefghijklmnopqrstuvwxyz"],
+		["github gho", "gho_abcdefghijklmnopqrstuvwxyz", "gho_abcdefghijklmnopqrstuvwxyz"],
+		["github pat", "github_pat_abcdefghijklmnopqrstuv_wx", "github_pat_abcdefghijklmnopqrstuv_wx"],
+		["slack bot", "xoxb-1234567890-abcdef", "xoxb-1234567890-abcdef"],
+		["slack user", "xoxp-1234567890-abcdef", "xoxp-1234567890-abcdef"],
+		["aws key", "id AKIAABCDEFGHIJKLMNOP end", "AKIAABCDEFGHIJKLMNOP"],
+		["jwt", "t eyJhbGciOi.eyJzdWIiOjE.sig_nature-1 x", "eyJhbGciOi.eyJzdWIiOjE.sig_nature-1"],
+		["pem block", "a -----BEGIN RSA PRIVATE KEY-----\nMIIB\nxyz\n-----END RSA PRIVATE KEY----- b", "MIIB"],
+		["unterminated pem", "-----BEGIN PRIVATE KEY-----\nMIIBtail", "MIIBtail"],
+	];
+	for (const [name, input, secret] of cases) {
+		test(`should redact ${name}`, () => {
+			const output = redact(input);
+			expect(output).not.toContain(secret);
+			expect(output).toContain(REDACTED);
+		});
+	}
+
+	test("should keep harmless text", () => {
+		expect(redact("ls -la /tmp")).toBe("ls -la /tmp");
+	});
+
+	test("should redact in parsed events", () => {
+		const start = parseEvent({ type: "tool_execution_start", toolName: "bash", args: { command: "curl -H 'Authorization: Bearer abc'" } }, 1);
+		expect(start?.line).not.toContain("abc");
+		const end = parseEvent({ type: "tool_execution_end", toolName: "bash", result: { content: "password=zzz" } }, 1);
+		expect(end?.detail).not.toContain("zzz");
+		const text = parseEvent({ type: "message_end", message: { role: "assistant", content: "sk-abcdefghijklmnopqrstuvwx" } }, 1);
+		expect(text?.line).toBe(REDACTED);
 	});
 });

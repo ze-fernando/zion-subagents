@@ -117,6 +117,21 @@ describe("runAgent", () => {
 		expect(calls[0].args).not.toContain("--append-system-prompt");
 	});
 
+	test("should survive an onProgress callback that throws", async () => {
+		const { dependencies } = setup({ stdout: [assistant("x"), assistant("final")] });
+		const result = await runAgent(
+			request(),
+			undefined,
+			() => {
+				throw new Error("ui broke");
+			},
+			dependencies,
+		);
+		expect(result.status).toBe("completed");
+		expect(result.output).toBe("final");
+		expect(result.turns).toBe(2);
+	});
+
 	test("should handle a final line without trailing newline and empty assistant text", async () => {
 		const { dependencies } = setup({ stdout: [assistant(""), assistant("tail").trimEnd()] });
 		const result = await runAgent(request(), undefined, () => {}, dependencies);

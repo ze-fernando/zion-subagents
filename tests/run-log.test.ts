@@ -89,4 +89,76 @@ describe("createRunLog", () => {
 		expect(log.path).toBeUndefined();
 		expect(log.takeWarning()).toContain("log disabled");
 	});
+
+	test("should redact secrets in entries, task and error", () => {
+		const log = createRunLog({ ...meta, task: "use token=tasksecret" }, { env: { XDG_STATE_HOME: root }, now: fixed, id: "r" });
+		log.write({ kind: "tool_end", line: "x password=linesecret", detail: "Bearer detailsecret" });
+		log.finish("failed", 1, "api_key=errsecret");
+		const content = fs.readFileSync(log.path as string, "utf8");
+		for (const secret of ["tasksecret", "linesecret", "detailsecret", "errsecret"]) expect(content).not.toContain(secret);
+		expect(content).toContain("[redigido]");
+	});
+
+	test("should truncate once at the size cap and still write the footer", () => {
+		const log = createRunLog(meta, { env: { XDG_STATE_HOME: root }, now: fixed, id: "cap" });
+		const big = "x".repeat(300000);
+		for (let index = 0; index < 6; index++) log.write({ kind: "text", line: "l", detail: big });
+		log.finish("completed", 1);
+		const content = fs.readFileSync(log.path as string, "utf8");
+		expect(content.split("[log truncado]").length - 1).toBe(1);
+		expect(content).toContain("- status: completed");
+		expect(fs.statSync(log.path as string).size).toBeLessThan(1024 * 1024 + 1000);
+	});
+
+	test("should delete logs older than 14 days and keep recent and non-log files", () => {
+		const directory = path.join(root, "zion", "subagents");
+		fs.mkdirSync(directory, { recursive: true });
+		const old = path.join(directory, "old.md");
+		const recent = path.join(directory, "recent.md");
+		const other = path.join(directory, "old.txt");
+		const stuck = path.join(directory, "stuck.md");
+		for (const target of [old, recent, other]) fs.writeFileSync(target, "x");
+		fs.mkdirSync(stuck);
+		fs.writeFileSync(path.join(stuck, "child"), "x");
+		const ancient = new Date(2025, 11, 1);
+		const yesterday = new Date(2026, 0, 1);
+		for (const target of [old, other, stuck]) fs.utimesSync(target, ancient, ancient);
+		fs.utimesSync(recent, yesterday, yesterday);
+		const log = createRunLog(meta, { env: { XDG_STATE_HOME: root }, now: fixed, id: "p" });
+		expect(fs.existsSync(old)).toBe(false);
+		expect(fs.existsSync(recent)).toBe(true);
+		expect(fs.existsSync(other)).toBe(true);
+		expect(fs.existsSync(stuck)).toBe(true);
+		expect(log.path).toBeDefined();
+		expect(log.takeWarning()).toBeUndefined();
+	});
+
+	test("should refuse a log directory that is a symbolic link", () => {
+		const target = path.join(root, "target");
+		fs.mkdirSync(target);
+		fs.chmodSync(target, 0o755);
+		fs.mkdirSync(path.join(root, "zion"));
+		fs.symlinkSync(target, path.join(root, "zion", "subagents"));
+		const log = createRunLog(meta, { env: { XDG_STATE_HOME: root }, now: fixed, id: "s" });
+		expect(log.path).toBeUndefined();
+		expect(log.takeWarning()).toContain("symbolic link");
+		expect(fs.readdirSync(target)).toEqual([]);
+		expect(fs.statSync(target).mode & 0o777).toBe(0o755);
+	});
+
+	test("should not write through a pre-existing symbolic link at the file path", () => {
+		const directory = path.join(root, "zion", "subagents");
+		fs.mkdirSync(directory, { recursive: true });
+		const victim = path.join(root, "victim");
+		fs.writeFileSync(victim, "keep");
+		fs.symlinkSync(victim, path.join(directory, "20260102-030405-zion_coder-l.md"));
+		const log = createRunLog(meta, { env: { XDG_STATE_HOME: root }, now: fixed, id: "l" });
+		expect(log.path).toBeUndefined();
+		expect(fs.readFileSync(victim, "utf8")).toBe("keep");
+	});
+
+	test("should use the provided home directory", () => {
+		const log = createRunLog(meta, { env: {}, homeDirectory: root, now: fixed, id: "h" });
+		expect(log.path).toBe(path.join(root, ".local", "state", "zion", "subagents", "20260102-030405-zion_coder-h.md"));
+	});
 });

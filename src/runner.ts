@@ -82,7 +82,13 @@ export async function runAgent(
 
 	const startedAt = dependencies.now();
 	const log = dependencies.createLog({ agent: request.agent.name, model, cwd: request.cwd, task: request.task });
-	const emit = (line: string) => onProgress({ line: `${request.agent.name} · ${line}`, activity: [...result.activity], logPath: log.path });
+	const emit = (line: string) => {
+		try {
+			onProgress({ line: `${request.agent.name} · ${line}`, activity: [...result.activity], logPath: log.path });
+		} catch {
+			void 0;
+		}
+	};
 	const flushWarning = () => {
 		const warning = log.takeWarning();
 		if (!warning) return;

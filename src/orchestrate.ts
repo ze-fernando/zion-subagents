@@ -41,8 +41,6 @@ export function formatResult(result: RunResult): string {
 	const body = result.output || "(no output)";
 	const lines = [header];
 	if (result.error) lines.push(`error: ${result.error}`);
-	if (result.logPath) lines.push(`log: ${result.logPath}`);
-	if (result.logWarning) lines.push(`warning: ${result.logWarning}`);
 	return `${lines.join("\n")}\n\n${body}`;
 }
 
