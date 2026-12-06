@@ -3,6 +3,8 @@ import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import type { AgentDefinition, ThinkingLevel } from "./agents.ts";
+import { parseEvent, type ProgressEntry, pushLimited, type StreamEvent, textOf } from "./progress.ts";
+import { createRunLog, type RunLog } from "./run-log.ts";
 
 export const CHILD_MARKER = "ZION_SUBAGENT_DEPTH";
 
@@ -22,23 +24,24 @@ export interface RunResult {
 	output: string;
 	error?: string;
 	turns: number;
+	activity: string[];
+	logPath?: string;
+	logWarning?: string;
 }
 
-interface ContentBlock {
-	type: string;
-	text?: string;
+export interface ProgressUpdate {
+	line: string;
+	activity: string[];
+	logPath?: string;
 }
 
-interface StreamEvent {
-	type?: string;
-	message?: {
-		role?: string;
-		content?: ContentBlock[] | string;
-		stopReason?: string;
-		errorMessage?: string;
-		model?: string;
-	};
+export interface RunnerDependencies {
+	spawn: typeof spawn;
+	createLog: (meta: { agent: string; model?: string; cwd: string; task: string }) => RunLog;
+	now: () => number;
 }
+
+const defaultDependencies: RunnerDependencies = { spawn, createLog: createRunLog, now: Date.now };
 
 function piInvocation(args: string[]): { command: string; args: string[] } {
 	const script = process.argv[1];
@@ -47,15 +50,6 @@ function piInvocation(args: string[]): { command: string; args: string[] } {
 	const runtime = path.basename(process.execPath).toLowerCase();
 	if (!/^(node|bun)(\.exe)?$/.test(runtime)) return { command: process.execPath, args };
 	return { command: "pi", args };
-}
-
-function textOf(content: ContentBlock[] | string | undefined): string {
-	if (typeof content === "string") return content;
-	if (!content) return "";
-	return content
-		.filter((block) => block.type === "text" && typeof block.text === "string")
-		.map((block) => block.text)
-		.join("\n");
 }
 
 function writePromptFile(agent: AgentDefinition): { directory: string; file: string } {
@@ -75,23 +69,65 @@ function buildArgs(request: RunRequest, promptFile: string | undefined, model: s
 	return args;
 }
 
-export async function runAgent(request: RunRequest, signal: AbortSignal | undefined, onProgress: (text: string) => void): Promise<RunResult> {
+export async function runAgent(
+	request: RunRequest,
+	signal: AbortSignal | undefined,
+	onProgress: (update: ProgressUpdate) => void,
+	dependencies: RunnerDependencies = defaultDependencies,
+): Promise<RunResult> {
 	const model = request.model ?? request.agent.model;
 	const thinking = request.thinking ?? request.agent.thinking;
-	const result: RunResult = { agent: request.agent.name, model, thinking, status: "completed", output: "", turns: 0 };
+	const result: RunResult = { agent: request.agent.name, model, thinking, status: "completed", output: "", turns: 0, activity: [] };
 	if (signal?.aborted) return { ...result, status: "aborted", error: "aborted before start" };
 
+	const startedAt = dependencies.now();
+	const log = dependencies.createLog({ agent: request.agent.name, model, cwd: request.cwd, task: request.task });
+	const emit = (line: string) => onProgress({ line: `${request.agent.name} · ${line}`, activity: [...result.activity], logPath: log.path });
+	const flushWarning = () => {
+		const warning = log.takeWarning();
+		if (!warning) return;
+		result.logWarning = warning;
+		pushLimited(result.activity, warning);
+		emit(warning);
+	};
+	flushWarning();
+	if (log.path) emit(`log: ${log.path}`);
+
+	const outcome = await execute(request, signal, model, thinking, result, dependencies, (entry) => {
+		pushLimited(result.activity, entry.line);
+		log.write(entry);
+		emit(entry.line);
+		flushWarning();
+	});
+	const final: RunResult = { ...outcome, activity: result.activity };
+	log.finish(final.status, dependencies.now() - startedAt, final.error);
+	flushWarning();
+	final.logPath = log.path;
+	final.logWarning = result.logWarning;
+	return final;
+}
+
+async function execute(
+	request: RunRequest,
+	signal: AbortSignal | undefined,
+	model: string | undefined,
+	thinking: ThinkingLevel | undefined,
+	result: RunResult,
+	dependencies: RunnerDependencies,
+	onEntry: (entry: ProgressEntry) => void,
+): Promise<RunResult> {
 	const prompt = request.agent.systemPrompt ? writePromptFile(request.agent) : undefined;
 	const depth = Number(process.env[CHILD_MARKER] ?? "0") + 1;
 	const invocation = piInvocation(buildArgs(request, prompt?.file, model, thinking));
 	let stopReason: string | undefined;
 	let stderr = "";
+	let turnStarts = 0;
 
 	try {
 		const exit = await new Promise<{ code: number | null; error?: Error; aborted: boolean }>((resolve) => {
 			let buffer = "";
 			let aborted = false;
-			const child = spawn(invocation.command, invocation.args, {
+			const child = dependencies.spawn(invocation.command, invocation.args, {
 				cwd: request.cwd,
 				shell: false,
 				stdio: ["ignore", "pipe", "pipe"],
@@ -105,13 +141,13 @@ export async function runAgent(request: RunRequest, signal: AbortSignal | undefi
 				} catch {
 					return;
 				}
+				if (event.type === "turn_start") turnStarts++;
+				const entry = parseEvent(event, turnStarts);
+				if (entry) onEntry(entry);
 				if (event.type !== "message_end" || event.message?.role !== "assistant") return;
 				result.turns++;
 				const text = textOf(event.message.content);
-				if (text) {
-					result.output = text;
-					onProgress(text);
-				}
+				if (text) result.output = text;
 				if (event.message.model && !result.model) result.model = event.message.model;
 				stopReason = event.message.stopReason;
 				if (event.message.errorMessage) result.error = event.message.errorMessage;

@@ -2,10 +2,10 @@ import * as path from "node:path";
 import { DEFAULT_MAX_BYTES, DEFAULT_MAX_LINES, type ExtensionAPI, truncateHead } from "@earendil-works/pi-coding-agent";
 import { StringEnum } from "@earendil-works/pi-ai";
 import { Type } from "typebox";
-import { type AgentDefinition, agentsDirectory, discoverAgents, THINKING_LEVELS, type ThinkingLevel } from "./agents.ts";
-import { CHILD_MARKER, type RunResult, runAgent } from "./runner.ts";
+import { agentsDirectory, discoverAgents, THINKING_LEVELS } from "./agents.ts";
+import { formatResult, MAX_PARALLEL, resolveMode, runSteps, type Step } from "./orchestrate.ts";
+import { CHILD_MARKER, runAgent } from "./runner.ts";
 
-const MAX_PARALLEL = 4;
 const MAX_DEPTH = 1;
 
 const thinkingSchema = StringEnum(THINKING_LEVELS, { description: "Thinking level override for this call" });
@@ -28,43 +28,9 @@ const parametersSchema = Type.Object({
 	cwd: Type.Optional(Type.String({ description: "Working directory for the agents, relative to the session cwd" })),
 });
 
-interface Step {
-	agent: string;
-	task: string;
-	model?: string;
-	thinking?: ThinkingLevel;
-}
-
-interface ToolDetails {
-	mode: "single" | "parallel" | "chain";
-	results: RunResult[];
-}
-
-function formatResult(result: RunResult): string {
-	const header = `## ${result.agent} [${result.status}]${result.model ? ` model=${result.model}` : ""}${result.thinking ? ` thinking=${result.thinking}` : ""}`;
-	const body = result.output || "(no output)";
-	return result.error ? `${header}\nerror: ${result.error}\n\n${body}` : `${header}\n\n${body}`;
-}
-
 function truncated(text: string): string {
 	const cut = truncateHead(text, { maxLines: DEFAULT_MAX_LINES, maxBytes: DEFAULT_MAX_BYTES });
 	return cut.truncated ? `${cut.content}\n\n[output truncated to ${DEFAULT_MAX_LINES} lines / ${DEFAULT_MAX_BYTES} bytes]` : cut.content;
-}
-
-function resolveMode(params: { agent?: string; task?: string; tasks?: Step[]; chain?: Step[] }): ToolDetails["mode"] {
-	const modes = [params.agent !== undefined || params.task !== undefined, params.tasks !== undefined, params.chain !== undefined];
-	if (modes.filter(Boolean).length !== 1) throw new Error("Use exactly one mode: agent+task, tasks or chain.");
-	if (params.tasks) return "parallel";
-	if (params.chain) return "chain";
-	if (!params.agent || !params.task) throw new Error("Single mode requires both agent and task.");
-	return "single";
-}
-
-function findAgent(agents: AgentDefinition[], name: string): AgentDefinition {
-	const agent = agents.find((candidate) => candidate.name === name);
-	if (agent) return agent;
-	const available = agents.map((candidate) => candidate.name).join(", ") || "none";
-	throw new Error(`Unknown agent "${name}". Available in ${agentsDirectory()}: ${available}.`);
 }
 
 export default function (pi: ExtensionAPI) {
@@ -90,33 +56,19 @@ export default function (pi: ExtensionAPI) {
 			const agents = discoverAgents();
 			const cwd = path.resolve(ctx.cwd, params.cwd ?? ".");
 			const steps: Step[] = params.chain ?? params.tasks ?? [{ agent: params.agent ?? "", task: params.task ?? "", model: params.model, thinking: params.thinking }];
-			if (mode === "parallel" && steps.length > MAX_PARALLEL) throw new Error(`Parallel mode accepts at most ${MAX_PARALLEL} tasks.`);
-			steps.forEach((step) => findAgent(agents, step.agent));
-
-			const results: RunResult[] = [];
-			const report = (running: string) =>
-				onUpdate?.({ content: [{ type: "text", text: running }], details: { mode, results: [...results] } satisfies ToolDetails });
-			const runStep = (step: Step, task: string) =>
-				runAgent({ agent: findAgent(agents, step.agent), task, cwd, model: step.model, thinking: step.thinking }, signal, (text) =>
-					report(`${step.agent}: ${text.slice(-400)}`),
-				);
-
-			if (mode === "parallel") {
-				results.push(...(await Promise.all(steps.map((step) => runStep(step, step.task)))));
-			} else {
-				let previous = "";
-				for (const step of steps) {
-					const result = await runStep(step, step.task.replaceAll("{previous}", previous));
-					results.push(result);
-					if (result.status !== "completed") break;
-					previous = result.output;
-				}
-			}
-
-			const failed = results.some((result) => result.status !== "completed");
+			const details = await runSteps({
+				mode,
+				steps,
+				agents,
+				cwd,
+				signal,
+				run: runAgent,
+				onUpdate: (text, partial) => onUpdate?.({ content: [{ type: "text", text }], details: partial }),
+			});
+			const failed = details.results.some((result) => result.status !== "completed");
 			return {
-				content: [{ type: "text", text: truncated(results.map(formatResult).join("\n\n")) }],
-				details: { mode, results } satisfies ToolDetails,
+				content: [{ type: "text", text: truncated(details.results.map(formatResult).join("\n\n")) }],
+				details,
 				isError: failed,
 			};
 		},
