@@ -131,6 +131,21 @@ describe("redact", () => {
 		["aws key", "id AKIAABCDEFGHIJKLMNOP end", "AKIAABCDEFGHIJKLMNOP"],
 		["jwt", "t eyJhbGciOi.eyJzdWIiOjE.sig_nature-1 x", "eyJhbGciOi.eyJzdWIiOjE.sig_nature-1"],
 		["pem block", "a -----BEGIN RSA PRIVATE KEY-----\nMIIB\nxyz\n-----END RSA PRIVATE KEY----- b", "MIIB"],
+		["groq key", "k gsk_abcdefghijklmnopqrstuvwx1", "gsk_abcdefghijklmnopqrstuvwx1"],
+		["google key", "k AIzaSyA1234567890abcdefghijklmnopqrstuv", "AIzaSyA1234567890abcdefghijklmnopqrstuv"],
+		["github ghs", "ghs_abcdefghijklmnopqrstuvwxyz", "ghs_abcdefghijklmnopqrstuvwxyz"],
+		["github ghu", "ghu_abcdefghijklmnopqrstuvwxyz", "ghu_abcdefghijklmnopqrstuvwxyz"],
+		["github ghr", "ghr_abcdefghijklmnopqrstuvwxyz", "ghr_abcdefghijklmnopqrstuvwxyz"],
+		["gitlab pat", "glpat-abcdefghijklmnopqrst", "glpat-abcdefghijklmnopqrst"],
+		["npm token", "npm_abcdefghijklmnopqrstuvwxyz0123456789", "npm_abcdefghijklmnopqrstuvwxyz0123456789"],
+		["url credentials", "git clone https://user:s3cretpw@example.com/repo.git", "s3cretpw"],
+		["private_key assignment", "private_key=fixturevalue", "fixturevalue"],
+		["password flag", "cli --password fixturevalue run", "fixturevalue"],
+		["token flag", "cli --token fixturevalue", "fixturevalue"],
+		["api-key flag quoted", 'cli --api-key "fixture value"', "fixture value"],
+		["bare token word", "TOKEN abcd1234efgh", "abcd1234efgh"],
+		["bare prefixed token word", "GITHUB_TOKEN abcd1234efgh", "abcd1234efgh"],
+		["bearer without separator", "Bearer fixturevalue123", "fixturevalue123"],
 		["unterminated pem", "-----BEGIN PRIVATE KEY-----\nMIIBtail", "MIIBtail"],
 	];
 	for (const [name, input, secret] of cases) {
@@ -143,6 +158,16 @@ describe("redact", () => {
 
 	test("should keep harmless text", () => {
 		expect(redact("ls -la /tmp")).toBe("ls -la /tmp");
+	});
+
+	test("should keep common text near secret words", () => {
+		for (const text of ["the token is required", "TOKEN REQUIRED here", "--token --verbose", "see https://example.com/a@b", "use https://host:8080/path"]) {
+			expect(redact(text)).toBe(text);
+		}
+	});
+
+	test("should keep url scheme and host when redacting credentials", () => {
+		expect(redact("https://user:pw@example.com/x")).toBe(`https://${REDACTED}@example.com/x`);
 	});
 
 	test("should redact in parsed events", () => {
